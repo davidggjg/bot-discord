@@ -1,0 +1,12 @@
+[Unit]
+Description=ZOVEX Discord bot
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/zovex-discord
+ExecStart=/usr/bin/python3 /opt/zovex-discord/bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

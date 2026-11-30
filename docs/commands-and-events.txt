@@ -1,0 +1,12 @@
+185:class VerifyView(discord.ui.View):
+238:class ReasonModal(discord.ui.Modal):
+249:    async def on_error(self, interaction: discord.Interaction, error: Exception):
+265:    async def on_submit(self, interaction: discord.Interaction):
+347:class TicketPanelView(discord.ui.View):
+353:class TicketControlView(discord.ui.View):
+491:@bot.tree.command(name="setup", description="בונה את כל השרת: תפקידים, ערוצים והרשאות")
+809:@bot.tree.command(name="close", description="סוגר את הטיקט הנוכחי ושולח תמליל")
+988:@bot.event
+989:async def on_message(message: discord.Message):
+1003:@bot.event
+1004:async def on_ready():

@@ -1,55 +1,39 @@
-# 🤖 Discord Bot Dashboard
+# בוט הדיסקורד של ZOVEX
 
-דשבורד ניהול בוט דיסקורד עם AI — כל הפונקציות מצ'אט אחד.
+הקוד האמיתי שרץ בשרת ה-VPS (systemd), לא על Render ולא על אף אתר חיצוני.
 
-## 🚀 Deploy ל-Render.com
+- שפה: Python 3.10 + discord.py 2.7.1
+- מזהה הבוט: 1538248718846001373
+- שירות: `zovex-discord` · `ExecStart=/usr/bin/python3 /opt/zovex-discord/bot.py`
 
-### שלב 1 — העלה לגיטהאב
-```bash
-git init
-git add .
-git commit -m "first commit"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
-git push -u origin main
-```
-
-### שלב 2 — חבר ל-Render
-1. כנס ל-[render.com](https://render.com) ולחץ **New → Web Service**
-2. חבר את ה-GitHub repo שלך
-3. Render יזהה את `render.yaml` אוטומטית
-
-### שלב 3 — הוסף Environment Variables ב-Render Dashboard
-| שם משתנה | מאיפה לקחת |
+## מבנה המאגר
+| תיקייה | מה בפנים |
 |---|---|
-| `DISCORD_TOKEN` | [Discord Developer Portal](https://discord.com/developers/applications) → Bot → Token |
-| `GROQ_API_KEY` | [console.groq.com](https://console.groq.com) → API Keys |
-| `GUILD_ID` | דיסקורד → קליק ימני על השרת → Copy Server ID (צריך Developer Mode) |
+| `bot/` | הקוד שרץ בשרת: `bot.py` (1013 שורות) ו-`rules.py` |
+| `deploy/` | קובץ השירות של systemd + `requirements.txt` |
+| `patches/` | סקריפטי הטלאים שהורצו בשרת (welcome, layout, hideverify) |
+| `docs/` | רשימת הפקודות והאירועים של הבוט |
+| `legacy-dashboard/` | הדשבורד הישן ב-Node.js שהיה מיועד ל-Render — **לא רץ בשום מקום** |
 
-### שלב 4 — הפעל
-לאחר ה-deploy, פתח את ה-URL שרנדר נותן לך, הכנס להגדרות ולחץ **הפעל בוט**.
+## התקנה / עדכון בשרת
+הקבצים בשרת יושבים ב-`/opt/zovex-discord/`. הטוקן ב-`/opt/zovex-discord/.env` (ראה `.env.example`) ואינו במאגר.
 
----
+עדכון קוד (פקודה אחת בשורה):
 
-## 🏠 הרצה מקומית
-```bash
-npm install
-# צור קובץ .env:
-echo "DISCORD_TOKEN=your_token_here" > .env
-echo "GROQ_API_KEY=your_key_here" >> .env
-echo "GUILD_ID=your_guild_id" >> .env
-npm start
-```
-פתח http://localhost:3000
+    cp /opt/zovex-discord/bot.py /opt/zovex-discord/bot.py.bak-$(date +%Y%m%d-%H%M%S)
 
----
+    cp bot/bot.py bot/rules.py /opt/zovex-discord/
 
-## ✨ פיצ'רים
-- **Verify Gate** — נועל כל הערוצים, חבר חדש רואה רק verify
-- **ברכת חבר חדש** — תיוג אוטומטי עם הגעה לשרת
-- **מערכת טיקטים** — קטגוריות, מודאל, תמליל אוטומטי
-- **Reaction Roles** — כפתורים שמחלקים/מסירים תפקידים
-- **Auto Role** — תפקיד אוטומטי לחבר חדש
-- **סקרים** — עם כפתורים ותוצאות בזמן אמת
-- **מודרציה** — ban, kick, timeout, warn, purge
-- **תפריטים AI** — כותב בעברית חופשית, הבוט בונה הכל
+    systemctl restart zovex-discord
+
+בדיקה:
+
+    systemctl status zovex-discord
+
+    journalctl -u zovex-discord -f
+
+## דגשים
+- שם ערוץ האימות הוא "✅-אימות" — חיפוש ערוצים לפי הכלה, לא לפי שוויון.
+- `@everyone` חייב לראות את ערוץ האימות; מסתירים רק מהתפקיד "מאומת".
+- `/setup` בונה מחדש את כל השרת — פקודה כבדה.
+- השרת לא מושך מגיטהאב: אין git בתיקייה ואין cron. כל עדכון נעשה ידנית.
