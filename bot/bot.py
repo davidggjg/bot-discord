@@ -55,6 +55,10 @@ TOKEN = os.environ.get("DISCORD_TOKEN", "")
 # רק המזהה הזה יכול לנהל רמות בהודעה פרטית לבוט. כל אחד אחר מקבל תשובה
 # כללית ולא רואה שהפקודות קיימות בכלל.
 OWNER_ID = int(os.environ.get("DISCORD_OWNER_ID", "1532515146751017030"))
+# ערוץ הודעות "ברוכים הבאים". ברירת המחדל היא הערוץ בשרת ZOVEX; אפשר לשנות
+# ב-.env עם DISCORD_WELCOME_CHANNEL_ID. אם המזהה לא נמצא — מחפשים לפי שם.
+WELCOME_CHANNEL_ID = int(os.environ.get("DISCORD_WELCOME_CHANNEL_ID",
+                                        "1547417585849466962") or 0)
 
 ROLE_VERIFIED = "מאומת"
 ROLE_SUPPORT = "תמיכה"     # עונה לטיקטים, מוחק הודעות
@@ -154,6 +158,52 @@ def find_by_name(pool, canon):
 
 
 
+def ow_matches(obj, want):
+    """האם ההרשאות הנוכחיות של הערוץ/הקטגוריה כבר זהות למה שהמבנה דורש.
+
+    אם כן — לא שולחים edit. זה מה שהופך את /setup לעדכון במקום בנייה מחדש:
+    בלי זה כל הרצה שולחת מאות קריאות API על ערוצים שלא השתנו.
+    הרשאות נוספות שהוגדרו ידנית לא נבדקות ולא נמחקות.
+    """
+    current = obj.overwrites
+    return all(current.get(target) == ov for target, ov in want.items())
+
+
+async def panel_is_current(channel, embed):
+    """האם הלוח (חוקים/אימות/טיקט/בקשות) כבר קיים בערוץ ותוכנו זהה.
+
+    אם כן — לא מוחקים ולא שולחים מחדש, כך שההודעות הקיימות נשמרות.
+    """
+    want = embed.to_dict()
+    try:
+        async for msg in channel.history(limit=20):
+            if msg.author == channel.guild.me and msg.embeds \
+                    and msg.embeds[0].to_dict() == want:
+                return True
+    except (discord.Forbidden, discord.HTTPException):
+        return False
+    return False
+
+
+def welcome_channel(guild):
+    """הערוץ שאליו נשלחת הודעת "ברוכים הבאים".
+
+    לפי הסדר: המזהה המפורש מה-.env, ואז חיפוש לפי שם מנורמל — קודם
+    "ברוכים-הבאים" ואז "צאט-ראשי". חיפוש לפי הכלה ולא לפי שוויון, כי לשמות
+    בשרת יש אימוג'י ("💬-צאט-ראשי") ושוויון מחרוזות פשוט לא מוצא אותם.
+    זו הייתה הסיבה שההודעה לא נשלחה בכלל.
+    """
+    if WELCOME_CHANNEL_ID:
+        ch = guild.get_channel(WELCOME_CHANNEL_ID)
+        if isinstance(ch, discord.TextChannel):
+            return ch
+    for canon in ("ברוכים-הבאים", "ברוכים הבאים", "צאט-ראשי"):
+        ch = find_by_name(guild.text_channels, canon)
+        if ch:
+            return ch
+    return None
+
+
 def ticket_type(tid):
     for t in TICKET_TYPES:
         if t[0] == tid:
@@ -207,13 +257,18 @@ class VerifyView(discord.ui.View):
             return
         await interaction.response.send_message(WELCOME_AFTER_VERIFY, ephemeral=True)
         # הודעת כניסה ציבורית: מתייגת את מי שהצטרף, בערוץ שנפתח לו כרגע
-        main_ch = discord.utils.get(interaction.guild.text_channels, name="צאט-ראשי")
-        if main_ch:
+        main_ch = welcome_channel(interaction.guild)
+        if main_ch is None:
+            log.warning("לא נמצא ערוץ לברוכים הבאים — ההודעה לא נשלחה")
+        else:
             try:
                 await main_ch.send(
                     f"👋 ברוך הבא {interaction.user.mention} ל-{SERVER_NAME}! שמחים שהצטרפת 🎬")
-            except discord.HTTPException:
-                pass
+            except discord.Forbidden:
+                log.warning("אין לבוט הרשאת כתיבה ב-%s — ברוכים הבאים לא נשלח",
+                            main_ch.name)
+            except discord.HTTPException as e:
+                log.warning("שליחת ברוכים הבאים נכשלה ב-%s: %s", main_ch.name, e)
         log.info("אימות: %s", interaction.user)
 
 
@@ -488,7 +543,7 @@ PERM_HELP = (
 )
 
 
-@bot.tree.command(name="setup", description="בונה את כל השרת: תפקידים, ערוצים והרשאות")
+@bot.tree.command(name="setup", description="מעדכן את השרת: תפקידים, ערוצים והרשאות (לא בונה מחדש)")
 @app_commands.checks.has_permissions(administrator=True)
 async def setup_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -545,20 +600,25 @@ async def setup_cmd(interaction: discord.Interaction):
     # שגורמת לערוצים "להיעלם" עד האימות — וגם מה שמונע מכל משתמש רגיל
     # למחוק/לגרש/לפוצץ. הרשאות מסוכנות (Manage Channels/Server/Roles, Kick,
     # Ban, Administrator, Webhooks, Mention @everyone) פשוט לא קיימות פה.
-    await guild.default_role.edit(permissions=discord.Permissions(
-        read_message_history=True, change_nickname=True))
+    everyone_perms = discord.Permissions(read_message_history=True,
+                                         change_nickname=True)
+    if guild.default_role.permissions != everyone_perms:
+        await guild.default_role.edit(permissions=everyone_perms)
+        created.append("אופסו הרשאות @everyone")
 
     # הקשחת השרת: רמת אימות גבוהה (חשבון חייב טלפון מאומת/ותק) וסינון תוכן —
     # מקטין דרמטית ניסיונות "רייד"/הצפה מחשבונות חד-פעמיים. עוטפים ב-try כי
     # דורש הרשאת Manage Server, ולא רוצים להפיל את כל ה-setup אם חסרה.
-    try:
-        await guild.edit(
-            verification_level=discord.VerificationLevel.high,
-            explicit_content_filter=discord.ContentFilter.all_members,
-            reason="הקשחת אבטחה")
-        created.append("הוקשחה רמת האימות והסינון")
-    except (discord.Forbidden, discord.HTTPException):
-        pass
+    if (guild.verification_level != discord.VerificationLevel.high
+            or guild.explicit_content_filter != discord.ContentFilter.all_members):
+        try:
+            await guild.edit(
+                verification_level=discord.VerificationLevel.high,
+                explicit_content_filter=discord.ContentFilter.all_members,
+                reason="הקשחת אבטחה")
+            created.append("הוקשחה רמת האימות והסינון")
+        except (discord.Forbidden, discord.HTTPException):
+            pass
 
     verified = roles[ROLE_VERIFIED]
     support, staff, admin = roles[ROLE_SUPPORT], roles[ROLE_STAFF], roles[ROLE_ADMIN]
@@ -636,7 +696,9 @@ async def setup_cmd(interaction: discord.Interaction):
             cat = await guild.create_category(cat_want, overwrites=ow)
             created.append(f"קטגוריה {cat_want}")
         else:
-            await cat.edit(overwrites=ow)
+            if not ow_matches(cat, ow):
+                await cat.edit(overwrites=ow)
+                created.append(f"הרשאות קטגוריה {cat_name}")
             if cat.name != cat_want:
                 try:
                     await cat.edit(name=cat_want, reason="אימוג'י בשם הקטגוריה")
@@ -667,8 +729,9 @@ async def setup_cmd(interaction: discord.Interaction):
                     if existing.category_id != cat.id:
                         await existing.edit(category=cat, overwrites=ow)
                         created.append(f"הועבר: {ch_name} → {cat_name}")
-                    else:
+                    elif not ow_matches(existing, ow):
                         await existing.edit(overwrites=ow)
+                        created.append(f"הרשאות ערוץ {ch_name}")
                 except discord.Forbidden:
                     pass
             # שינוי שם ולא יצירה מחדש: ההודעות שבערוץ נשמרות.
@@ -696,8 +759,9 @@ async def setup_cmd(interaction: discord.Interaction):
         if cat is None:
             cat = await guild.create_category(t[4], overwrites=ticket_ow)
             created.append(f"קטגוריה {t[4]}")
-        else:
+        elif not ow_matches(cat, ticket_ow):
             await cat.edit(overwrites=ticket_ow)
+            created.append(f"הרשאות קטגוריה {t[4]}")
 
     # וגם טיקטים פתוחים כרגע — שם ההרשאות נקבעו לכל ערוץ בנפרד ברגע היצירה,
     # ולכן תפקיד שנוצר או שונה אחר כך פשוט לא קיים שם. מזוהים לפי ה-topic
@@ -705,14 +769,22 @@ async def setup_cmd(interaction: discord.Interaction):
     for ch in guild.text_channels:
         if not (ch.topic or "").startswith("zovex|"):
             continue
+        want = discord.PermissionOverwrite(
+            view_channel=True, send_messages=True,
+            manage_messages=True, read_message_history=True)
+        touched = False
         for r in (roles[ROLE_SUPPORT], roles[ROLE_STAFF], roles[ROLE_ADMIN]):
+            if ch.overwrites.get(r) == want:
+                continue
             try:
                 await ch.set_permissions(
                     r, view_channel=True, send_messages=True,
                     manage_messages=True, read_message_history=True)
+                touched = True
             except discord.Forbidden:
                 pass
-        created.append(f"רועננו הרשאות בטיקט {ch.name}")
+        if touched:
+            created.append(f"רועננו הרשאות בטיקט {ch.name}")
 
     # קטגוריות ישנות שהתרוקנו אחרי שהערוצים עברו — מוסרות. רק שמות שמופיעים
     # ברשימת שינויי-השם או ברשימת המיושנות, כדי לא לגעת בקטגוריות ידניות.
@@ -727,12 +799,14 @@ async def setup_cmd(interaction: discord.Interaction):
 
     # לוחות: חוקים, אימות, פתיחת טיקט
     if rules_ch:
-        await rules_ch.purge(limit=20, check=lambda m: m.author == guild.me)
         emb = discord.Embed(title=RULES_TITLE, description=RULES_INTRO, color=COLOR)
         for title, body in RULES:
             emb.add_field(name=title, value=body, inline=False)
         emb.set_footer(text=RULES_FOOTER[:2040])
-        await rules_ch.send(embed=emb)
+        if not await panel_is_current(rules_ch, emb):
+            await rules_ch.purge(limit=20, check=lambda m: m.author == guild.me)
+            await rules_ch.send(embed=emb)
+            created.append("עודכן לוח החוקים")
     if verify_ch:
         # ערוץ האימות נעלם ממי שכבר אומת: @everyone רואה (כדי לאמת), והתפקיד
         # "מאומת" חסום — כך אחרי קבלת התפקיד הערוץ נעלם מהמשתמש.
@@ -741,16 +815,17 @@ async def setup_cmd(interaction: discord.Interaction):
                                             reason="ערוץ האימות נעלם אחרי אימות")
         except (discord.Forbidden, discord.HTTPException):
             pass
-        await verify_ch.purge(limit=20, check=lambda m: m.author == guild.me)
         emb = discord.Embed(
             title="אימות כניסה",
             description=("קראת את החוקים בערוץ החוקים?\n"
                          "לחיצה על הכפתור מאשרת אותם ופותחת את כל הערוצים בשרת.\n\n"
                          "**עד ללחיצה לא תראה אף ערוץ.**"),
             color=COLOR)
-        await verify_ch.send(embed=emb, view=VerifyView())
+        if not await panel_is_current(verify_ch, emb):
+            await verify_ch.purge(limit=20, check=lambda m: m.author == guild.me)
+            await verify_ch.send(embed=emb, view=VerifyView())
+            created.append("עודכן לוח האימות")
     if panel_ch:
-        await panel_ch.purge(limit=20, check=lambda m: m.author == guild.me)
         emb = discord.Embed(
             title="פתיחת טיקט",
             description=("בחר סוג טיקט מהרשימה, וכתוב את הסיבה בחלון שייפתח.\n"
@@ -762,18 +837,28 @@ async def setup_cmd(interaction: discord.Interaction):
         emb.add_field(name="🎬 בקשה להוסיף תוכן",
                       value="לא נפתחת כטיקט — כותבים בערוץ **בקשות-תוכן**.",
                       inline=False)
-        await panel_ch.send(embed=emb, view=TicketPanelView())
+        if not await panel_is_current(panel_ch, emb):
+            await panel_ch.purge(limit=20, check=lambda m: m.author == guild.me)
+            await panel_ch.send(embed=emb, view=TicketPanelView())
+            created.append("עודכן לוח הטיקטים")
     if content_ch:
-        await content_ch.purge(limit=20, check=lambda m: m.author == guild.me)
         emb = discord.Embed(title=CONTENT_REQUEST_TITLE,
                             description=CONTENT_REQUEST_BODY, color=COLOR)
-        msg_pin = await content_ch.send(embed=emb)
-        try:
-            await msg_pin.pin(reason="הסבר קבוע בערוץ הבקשות")
-        except discord.HTTPException:
-            pass
+        if not await panel_is_current(content_ch, emb):
+            await content_ch.purge(limit=20, check=lambda m: m.author == guild.me)
+            msg_pin = await content_ch.send(embed=emb)
+            created.append("עודכן לוח בקשות התוכן")
+            try:
+                await msg_pin.pin(reason="הסבר קבוע בערוץ הבקשות")
+            except discord.HTTPException:
+                pass
 
-    msg = (f"השרת נבנה. נוצרו {len(created)} פריטים.\n\n"
+    if created:
+        head = "השרת עודכן. שינויים שבוצעו: {}.\n{}".format(
+            len(created), "\n".join("· " + c for c in created[:15]))
+    else:
+        head = "לא היה מה לשנות — המבנה, ההרשאות והלוחות כבר מעודכנים."
+    msg = (head + "\n\n"
            "**חשוב:** גררו את תפקיד הבוט לראש רשימת התפקידים, אחרת הוא לא "
            "יוכל להעניק אותם.\n\n"
            "**התפקידים, מהגבוה לנמוך:**\n"
@@ -784,7 +869,7 @@ async def setup_cmd(interaction: discord.Interaction):
            f"· **{ROLE_VERIFIED}** — ניתן אוטומטית בלחיצה על כפתור האימות\n\n"
            "כל דרגה רואה גם את האזורים שמתחתיה, ולא את אלה שמעליה.")
     await interaction.followup.send(msg[:1900], ephemeral=True)
-    log.info("setup הושלם: %d פריטים", len(created))
+    log.info("setup הושלם: %d שינויים", len(created))
 
 
 @setup_cmd.error
